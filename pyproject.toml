@@ -30,7 +30,7 @@ Issues = "https://github.com/JPHutchins/argtree/issues"
 
 [dependency-groups]
 dev = [
-"camas<1",
+"camas>=0.1.9,<1",
 "mypy>=1.19,<2",
 "pyright>=1.1.408,<2",
 "pytest>=9,<10",

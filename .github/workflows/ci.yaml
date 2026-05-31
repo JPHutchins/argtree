@@ -21,7 +21,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v8.1.0
 
-      - run: uv run camas matrix --effects='(Summary(),)'
+      - run: uv run camas matrix
 
   coverage:
     runs-on: ubuntu-latest
@@ -32,7 +32,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v8.1.0
 
-      - run: uv run camas coverage --effects='(Summary(),)'
+      - run: uv run camas coverage
 
   build:
     runs-on: ubuntu-latest
