@@ -1,6 +1,6 @@
 """argtree — typed, declarative, *faithful* argparse.
 
-A command is a frozen ``@dataclass`` (or a ``NamedTuple``). Each field is one
+A command is a ``NamedTuple`` or a (frozen) ``@dataclass``. Each field is one
 ``argparse`` argument. A field whose type is a ``Union`` of command types is a
 subcommand slot — the recursive part of the tree. :func:`parse` builds a real
 :class:`argparse.ArgumentParser`, parses, and reconstructs the flat
@@ -17,24 +17,20 @@ does not use ``from __future__ import annotations`` so that the command classes
 defined inside the doctest are resolvable by value (a doctest's classes are not
 importable by name, which string annotations would require):
 
-    >>> from dataclasses import dataclass
-    >>> from typing import Literal
+    >>> from typing import Literal, NamedTuple
     >>>
-    >>> @dataclass(frozen=True)
-    ... class Add:
+    >>> class Add(NamedTuple):
     ...     "Add file contents to the index."
     ...     paths: list[str] = arg(positional=True)
     ...     all: bool = arg("-A", "--all")
     >>>
-    >>> @dataclass(frozen=True)
-    ... class Commit:
+    >>> class Commit(NamedTuple):
     ...     "Record changes to the repository."
     ...     message: str = arg("-m", "--message")
     ...     amend: bool = False
     ...     sign: Literal["off", "on"] = "off"
     >>>
-    >>> @dataclass(frozen=True)
-    ... class Git:
+    >>> class Git(NamedTuple):
     ...     "the stupid content tracker"
     ...     command: Add | Commit
     ...     verbose: int = arg("-v", action="count", default=0)
@@ -953,7 +949,7 @@ def _leaf_value(spec: _Spec, ns: argparse.Namespace, path: tuple[str, ...]) -> A
 	dest = (spec.meta.kwargs.get("dest") if spec.meta else None) or _leaf_dest(path, spec.name)
 	sentinel = object()
 	if (value := getattr(ns, dest, sentinel)) is sentinel:
-		return spec.default
+		return spec.default if spec.has_default else None
 	return _coerce(spec.type, value)
 
 
@@ -974,7 +970,7 @@ def _subcommand_value(spec: _Spec, ns: argparse.Namespace, path: tuple[str, ...]
 	True
 	"""
 	if not (chosen := getattr(ns, _sel_dest(path, spec.name), None)):
-		return spec.default
+		return spec.default if spec.has_default else None
 	member = _member_by_name(spec.type, chosen)
 	return _construct(member, ns, (*path, _command_config(member).name))
 
