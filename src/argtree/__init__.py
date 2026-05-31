@@ -389,6 +389,17 @@ def _is_node(t: Any) -> bool:
 	return isinstance(t, type) and (dataclasses.is_dataclass(t) or is_namedtuple)
 
 
+def _union_args(t: Any) -> tuple[Any, ...] | None:
+	"""Return ``t``'s members if it is a union (``X | Y`` or ``Union[...]``), else ``None``.
+
+	>>> _union_args(int | None)
+	(<class 'int'>, <class 'NoneType'>)
+	>>> _union_args(int) is None
+	True
+	"""
+	return get_args(t) if get_origin(t) in (Union, types.UnionType) else None
+
+
 def _is_subcommand_union(base: Any) -> bool:
 	"""Whether ``base`` is a ``Union`` of command types (the subcommand slot).
 
@@ -402,10 +413,10 @@ def _is_subcommand_union(base: Any) -> bool:
 	>>> _is_subcommand_union(int | None), _is_subcommand_union(int)
 	(False, False)
 	"""
-	if get_origin(base) in (Union, types.UnionType):
-		members = [a for a in get_args(base) if a is not type(None)]
-		return len(members) >= 1 and all(_is_node(m) for m in members)
-	return False
+	if (args := _union_args(base)) is None:
+		return False
+	members = [a for a in args if a is not type(None)]
+	return len(members) >= 1 and all(_is_node(m) for m in members)
 
 
 def _is_literal(t: Any) -> bool:
@@ -485,6 +496,19 @@ def _member_by_name(base: Any, chosen: str) -> Any:
 	raise ConfigError(f"no subcommand member matches {chosen!r} in {base!r}")
 
 
+def _enum_choice_names(en: type[enum.Enum]) -> str:
+	"""Render an enum's member names as argparse's brace-wrapped choice string.
+
+	>>> import enum
+	>>> class Color(enum.Enum):
+	...     red = 1
+	...     green = 2
+	>>> _enum_choice_names(Color)
+	'{red,green}'
+	"""
+	return "{" + ",".join(e.name for e in en) + "}"
+
+
 def _enum_converter(en: type[enum.Enum]) -> Callable[[str], enum.Enum]:
 	"""Build a ``type=`` callable mapping a member *name* to its enum member.
 
@@ -502,14 +526,13 @@ def _enum_converter(en: type[enum.Enum]) -> Callable[[str], enum.Enum]:
 	    ...
 	argparse.ArgumentTypeError: invalid choice: 'blue' (choose from {red,green})
 	"""
-	names = "{" + ",".join(e.name for e in en) + "}"
 
 	def convert(s: str) -> enum.Enum:
 		try:
 			return en[s]
 		except KeyError:
 			raise argparse.ArgumentTypeError(
-				f"invalid choice: {s!r} (choose from {names})"
+				f"invalid choice: {s!r} (choose from {_enum_choice_names(en)})"
 			) from None
 
 	convert.__name__ = en.__name__
@@ -591,9 +614,8 @@ def _resolve_union(base: Any, name: str, user: frozenset[str]) -> tuple[bool, An
 	    ...
 	argtree.ConfigError: 'x': union ...
 	"""
-	if get_origin(base) not in (Union, types.UnionType):
+	if (args := _union_args(base)) is None:
 		return False, base
-	args = get_args(base)
 	members = [a for a in args if a is not type(None)]
 	if len(members) == 1 and type(None) in args:
 		return True, members[0]
@@ -711,7 +733,7 @@ def _infer_kwargs(shape: _Shape, spec: _Spec, user: frozenset[str]) -> dict[str,
 			if not ({"type", "action"} & user):
 				out["type"] = _enum_converter(en)
 			if "metavar" not in user:
-				out["metavar"] = "{" + ",".join(e.name for e in en) + "}"
+				out["metavar"] = _enum_choice_names(en)
 			return out
 		case _ListField(elem):
 			if not ({"nargs", "action"} & user):
@@ -793,9 +815,7 @@ def _arg_kwargs(
 	kw = {**_infer_kwargs(_classify(resolved, spec.name, spec.type), spec, user), **user_kwargs}
 
 	bare_positional_name = next((f for f in flags if not f.startswith("-")), None)
-	name_or_flags = (
-		flags if flags else [spec.name] if positional else ["--" + spec.name.replace("_", "-")]
-	)
+	name_or_flags = flags if flags else ["--" + spec.name.replace("_", "-")]
 	takes_value = kw.get("action") not in _FLAGLIKE_ACTIONS
 
 	if positional:
@@ -816,7 +836,7 @@ def _arg_kwargs(
 		and "required" not in user
 		and "default" not in kw
 		and not is_optional
-		and kw.get("action") not in _FLAGLIKE_ACTIONS
+		and takes_value
 	):
 		kw["required"] = True
 
@@ -886,8 +906,9 @@ def _build_subparsers(parser: argparse.ArgumentParser, sub: _Spec, path: tuple[s
 	>>> getattr(p.parse_args(["add"]), _sel_dest((), "command"))
 	'add'
 	"""
-	members = [m for m in get_args(sub.type) if m is not type(None)]
-	required = not any(a is type(None) for a in get_args(sub.type)) and not sub.has_default
+	args = get_args(sub.type)
+	members = [m for m in args if m is not type(None)]
+	required = type(None) not in args and not sub.has_default
 	subparsers = parser.add_subparsers(dest=sub.name, required=required)
 	sel = _sel_dest(path, sub.name)
 	for member in members:
@@ -910,8 +931,8 @@ def _coerce(base: Any, value: Any) -> Any:
 	>>> _coerce(int | None, 5)
 	5
 	"""
-	if get_origin(base) in (Union, types.UnionType):
-		non_none = [a for a in get_args(base) if a is not type(None)]
+	if (args := _union_args(base)) is not None:
+		non_none = [a for a in args if a is not type(None)]
 		if len(non_none) == 1:
 			base = non_none[0]
 	if get_origin(base) is tuple and isinstance(value, list):
@@ -932,7 +953,7 @@ def _leaf_value(spec: _Spec, ns: argparse.Namespace, path: tuple[str, ...]) -> A
 	dest = (spec.meta.kwargs.get("dest") if spec.meta else None) or _leaf_dest(path, spec.name)
 	sentinel = object()
 	if (value := getattr(ns, dest, sentinel)) is sentinel:
-		return spec.default if spec.has_default else None
+		return spec.default
 	return _coerce(spec.type, value)
 
 
@@ -953,7 +974,7 @@ def _subcommand_value(spec: _Spec, ns: argparse.Namespace, path: tuple[str, ...]
 	True
 	"""
 	if not (chosen := getattr(ns, _sel_dest(path, spec.name), None)):
-		return spec.default if spec.has_default else None
+		return spec.default
 	member = _member_by_name(spec.type, chosen)
 	return _construct(member, ns, (*path, _command_config(member).name))
 
