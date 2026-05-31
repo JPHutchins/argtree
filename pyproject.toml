@@ -1,0 +1,105 @@
+[project]
+name = "argtree"
+description = "Typed, declarative, faithful argparse: a command is a dataclass/NamedTuple tree."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "JP Hutchins", email = "jphutchins@gmail.com" }]
+requires-python = ">=3.10"
+dynamic = ["version"]
+keywords = ["argparse", "CLI"]
+classifiers = [
+"Development Status :: 3 - Alpha",
+"Intended Audience :: Developers",
+"Programming Language :: Python :: 3",
+"Programming Language :: Python :: 3.10",
+"Programming Language :: Python :: 3.11",
+"Programming Language :: Python :: 3.12",
+"Programming Language :: Python :: 3.13",
+"Programming Language :: Python :: 3.14",
+"Programming Language :: Python :: 3.15",
+"Topic :: Software Development :: Libraries",
+"Typing :: Typed",
+]
+
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/JPHutchins/argtree"
+Repository = "https://github.com/JPHutchins/argtree"
+Issues = "https://github.com/JPHutchins/argtree/issues"
+
+[dependency-groups]
+dev = [
+"camas<1",
+"mypy>=1.19,<2",
+"pyright>=1.1.408,<2",
+"pytest>=9,<10",
+"pytest-cov>=7,<8",
+"ruff>=0.12,<1",
+"typing-extensions>=4.12,<5",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = [
+"W",    # pycodestyle warnings
+"I",    # isort
+"N",    # pep8-naming
+"D",    # pydocstyle (doclint)
+"UP",   # pyupgrade
+"B",    # flake8-bugbear
+"C4",   # flake8-comprehensions
+"SIM",  # flake8-simplify
+"PT",   # flake8-pytest-style
+"PTH",  # flake8-use-pathlib
+"TID",  # flake8-tidy-imports
+"PIE",  # flake8-pie
+"PERF", # perflint
+"RUF",  # ruff-specific
+]
+ignore = [
+"W191",   # tab indentation — intentional (see tool.ruff.format.indent-style)
+"E101",   # mixed tabs — same reason
+"D206",   # docstring tab indentation — same reason
+"RUF009", # arg() in a dataclass default is argtree's intended API, not a bug
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.per-file-ignores]
+# Tests are self-documenting through their names; no docstrings required.
+"tests/**" = ["D100", "D101", "D102", "D103", "D104"]
+
+[tool.ruff.format]
+indent-style = "tab"
+
+[tool.mypy]
+strict = true
+warn_unused_ignores = true
+
+[tool.pyright]
+typeCheckingMode = "strict"
+include = ["src", "tests", "examples"]
+
+[tool.pytest.ini_options]
+addopts = "--doctest-modules"
+testpaths = ["src", "tests", "examples"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+branch = true
+source = ["argtree"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+
+[tool.hatch.version]
+source = "vcs"
+
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
