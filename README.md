@@ -83,10 +83,12 @@ subcommand — it's an optional value that defaults to `None`.
 literal `add_argument` name-or-flags (`"-v"`, `"--verbose"`, or a bare name for a
 positional); omit them to derive `--field-name`. The standard `add_argument`
 keywords (`action`, `nargs`, `const`, `type`, `choices`, `required`, `help`,
-`metavar`, `dest`, `version`) are **explicit, typed parameters** — discoverable
+`metavar`, `version`) are **explicit, typed parameters** — discoverable
 and statically checked, not hidden behind `**kwargs` — and `**kwargs` remains an
 escape hatch for custom `argparse.Action` subclasses. Convenience keywords:
 `positional=True`, `group="name"`, `exclusive=True`, `group_required=True`.
+(`dest` is reserved: argtree derives an internal, path-namespaced dest and
+reconstructs by field name, so passing `dest` raises `ConfigError`.)
 
 `@command(name=..., aliases=[...], help=..., **add_parser_kwargs)` overrides a
 command's subcommand name/aliases/help. Without it the name is the class name
@@ -118,7 +120,8 @@ Give the slot a default of `None` to make it optional and free the ordering.
 
 **Lists: `nargs` vs `append`.** `list[str]` defaults to `nargs="*"` (the
 space-separated `--track a b c`). For the repeated-flag form `-t a -t b`, pass
-`arg("-t", action="append")` (add `type=...` if the element isn't `str`).
+`arg("-t", action="append")`; the element type (and any `Literal` choices) is
+still inferred from `list[X]`.
 
 ## Worked examples — real argparse CLIs, side by side
 

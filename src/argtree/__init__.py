@@ -86,9 +86,21 @@ _OPAQUE: Any = object()
 _BOOL_OPTIONAL = argparse.BooleanOptionalAction
 
 _FLAGLIKE_ACTIONS = frozenset(
-	{"store_true", "store_false", _BOOL_OPTIONAL, "count", "help", "version"}
+	{
+		"store_true",
+		"store_false",
+		"store_const",
+		"append_const",
+		_BOOL_OPTIONAL,
+		"count",
+		"help",
+		"version",
+	}
 )
 """Actions whose argument consumes no value from ``argv``."""
+
+_LIST_PRODUCING_ACTIONS = frozenset({"append", "append_const", "extend"})
+"""Actions that accumulate into a ``list``; the field must be declared ``list[...]``."""
 
 
 class ConfigError(TypeError):
@@ -194,8 +206,8 @@ def arg(
 		value arguments that lack a default.
 	:param help: One-line description shown in ``--help``.
 	:param metavar: Display name for the value in usage and help.
-	:param dest: Namespace key to store under; argtree derives one from the field
-		name by default.
+	:param dest: Reserved — argtree derives an internal, path-namespaced dest and
+		reconstructs by field name; supplying ``dest`` raises :class:`ConfigError`.
 	:param version: Version string for ``action="version"``.
 	:param positional: Treat the argument as positional without a bare-name flag.
 	:param group: Argument-group name to place the argument in.
@@ -308,12 +320,20 @@ def _mk_spec(name: str, base: Any, ann_meta: _Arg | None, raw_default: Any) -> _
 	7
 	>>> _mk_spec("x", int, None, _MISSING).has_default
 	False
+	>>> _mk_spec("x", int, arg("-x"), arg("--ex", default=7))
+	Traceback (most recent call last):
+	    ...
+	argtree.ConfigError: 'x': arg(...) given in both the annotation and the default; use one.
 	"""
-	meta = ann_meta
-	default = raw_default
+	if ann_meta is not None and isinstance(raw_default, _Arg):
+		raise ConfigError(
+			f"{name!r}: arg(...) given in both the annotation and the default; use one."
+		)
+	meta: _Arg | None
 	if isinstance(raw_default, _Arg):
-		meta = ann_meta or raw_default
-		default = raw_default.default
+		meta, default = raw_default, raw_default.default
+	else:
+		meta, default = ann_meta, raw_default
 	has_default = default is not _MISSING and default is not _UNSET
 	return _Spec(name, base, meta, has_default, default if has_default else None)
 
@@ -425,13 +445,20 @@ def _is_literal(t: Any) -> bool:
 
 
 def _default_name(cls: type) -> str:
-	"""Kebab-case a class name for use as a subcommand name.
+	"""Kebab-case a class name for use as a subcommand name, keeping acronyms whole.
 
 	>>> class RemoteAdd: ...
 	>>> _default_name(RemoteAdd)
 	'remote-add'
+	>>> class HTTPServer: ...
+	>>> _default_name(HTTPServer)
+	'http-server'
+	>>> class ParseHTML: ...
+	>>> _default_name(ParseHTML)
+	'parse-html'
 	"""
-	return re.sub(r"(?<!^)(?=[A-Z])", "-", cls.__name__).lower()
+	spaced = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", cls.__name__)
+	return re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", spaced).lower()
 
 
 def _first_line(doc: str | None) -> str | None:
@@ -535,6 +562,70 @@ def _enum_converter(en: type[enum.Enum]) -> Callable[[str], enum.Enum]:
 	return convert
 
 
+def _literal_converter(values: tuple[Any, ...]) -> Callable[[str], Any]:
+	"""Build a ``type=`` callable mapping a token to the ``Literal`` member it spells.
+
+	Used for mixed-type literals (e.g. ``Literal[0, "auto"]``) where a single
+	built-in ``type=`` can't cover every member.
+
+	>>> convert = _literal_converter((0, "auto"))
+	>>> convert("0"), convert("auto")
+	(0, 'auto')
+	>>> convert("nope")
+	Traceback (most recent call last):
+	    ...
+	argparse.ArgumentTypeError: invalid choice: 'nope' (choose from 0, 'auto')
+	"""
+	by_str = {str(v): v for v in values}
+
+	def convert(s: str) -> Any:
+		try:
+			return by_str[s]
+		except KeyError:
+			raise argparse.ArgumentTypeError(
+				f"invalid choice: {s!r} (choose from {', '.join(map(repr, values))})"
+			) from None
+
+	return convert
+
+
+def _literal_kwargs(values: tuple[Any, ...], name: str, user: frozenset[str]) -> dict[str, Any]:
+	"""Infer ``choices`` (and a ``type`` converter) for ``Literal[...]`` values.
+
+	Shared by a scalar ``Literal`` field and a ``list[Literal[...]]`` element, so
+	both infer the element converter identically. Homogeneous non-``str`` literals
+	use that built-in type; mixed literals use :func:`_literal_converter`; a literal
+	of ``bool`` is rejected (``bool('False')`` is ``True``).
+
+	>>> _literal_kwargs(("a", "b"), "x", frozenset())
+	{'choices': ['a', 'b']}
+	>>> _literal_kwargs((1, 2), "x", frozenset())
+	{'choices': [1, 2], 'type': <class 'int'>}
+	>>> sorted(_literal_kwargs((0, "auto"), "x", frozenset()))
+	['choices', 'type']
+	>>> _literal_kwargs((True, False), "x", frozenset())
+	Traceback (most recent call last):
+	    ...
+	argtree.ConfigError: 'x': a Literal of bools can't be parsed from argv ...
+	"""
+	out: dict[str, Any] = {}
+	if "choices" not in user:
+		out["choices"] = list(values)
+	if "type" in user:
+		return out
+	elem_types: set[type[Any]] = {type(v) for v in values}
+	if len(elem_types) > 1:
+		out["type"] = _literal_converter(values)
+	elif (only := next(iter(elem_types))) is bool:
+		raise ConfigError(
+			f"{name!r}: a Literal of bools can't be parsed from argv (bool('False') is "
+			f"True); use a bool field or pass arg(type=...)."
+		)
+	elif only is not str:
+		out["type"] = only
+	return out
+
+
 class _Opaque(NamedTuple):
 	"""A user-typed union; argtree infers nothing and the user's kwargs stand."""
 
@@ -623,8 +714,12 @@ def _resolve_union(base: Any, name: str, user: frozenset[str]) -> tuple[bool, An
 	)
 
 
-def _classify(nn: Any, name: str, base: Any) -> _Shape:
+def _classify(nn: Any, name: str, base: Any, user: frozenset[str] = frozenset()) -> _Shape:
 	"""Classify a resolved (non-union) type into its argparse :data:`_Shape`.
+
+	A type argtree can't map (a heterogeneous tuple, or an unsupported container
+	such as ``set``/``dict``) is :class:`_Opaque` when the user took control with
+	``arg(type=.../nargs=.../action=...)``, otherwise a :class:`ConfigError`.
 
 	>>> _classify(bool, "x", bool)
 	_BoolFlag()
@@ -644,6 +739,14 @@ def _classify(nn: Any, name: str, base: Any) -> _Shape:
 	Traceback (most recent call last):
 	    ...
 	argtree.ConfigError: 'x': heterogeneous tuple ...
+	>>> _classify(tuple[int, str], "x", tuple[int, str], frozenset({"type"}))
+	_Opaque()
+	>>> _classify(set[int], "x", set[int])
+	Traceback (most recent call last):
+	    ...
+	argtree.ConfigError: 'x': unsupported type ...
+	>>> _classify(set[int], "x", set[int], frozenset({"type"}))
+	_Opaque()
 	"""
 	if nn is _OPAQUE:
 		return _Opaque()
@@ -661,39 +764,65 @@ def _classify(nn: Any, name: str, base: Any) -> _Shape:
 			return _TupleVariadic(targ[0])
 		if targ and all(t == targ[0] for t in targ):
 			return _TupleFixed(targ[0], len(targ))
+		if user & {"type", "nargs", "action"}:
+			return _Opaque()
 		raise ConfigError(
 			f"{name!r}: heterogeneous tuple {base!r} can't map to one argparse "
-			f"argument (a single type= applies to all values). Use arg(type=..., nargs=...) "
+			f"argument (a single type= applies to all values). Pass arg(type=..., nargs=...) "
 			f"or split into separate fields."
+		)
+	if origin is not None:
+		if user & {"type", "nargs", "action"}:
+			return _Opaque()
+		raise ConfigError(
+			f"{name!r}: unsupported type {base!r}; argtree maps scalars, bool, Literal, "
+			f"Enum, list, and tuple. Pass arg(type=..., nargs=...) for custom parsing."
 		)
 	return _Scalar(nn)
 
 
-def _typed_elem(elem: Any, user: frozenset[str], *, suppress_on_action: bool) -> dict[str, Any]:
-	"""``{"type": elem}`` when ``elem`` is a concrete non-``str`` type and unset by the user.
+def _typed_elem(elem: Any, name: str, user: frozenset[str]) -> dict[str, Any]:
+	"""``{"type": elem}`` when ``elem`` is a concrete non-``str`` type the user hasn't typed.
 
-	>>> _typed_elem(int, frozenset(), suppress_on_action=False)
+	>>> _typed_elem(int, "x", frozenset())
 	{'type': <class 'int'>}
-	>>> _typed_elem(str, frozenset(), suppress_on_action=False)
+	>>> _typed_elem(str, "x", frozenset())
 	{}
-	>>> _typed_elem(int, frozenset({"type"}), suppress_on_action=False)
+	>>> _typed_elem(int, "x", frozenset({"type"}))
 	{}
-	>>> _typed_elem(int, frozenset({"action"}), suppress_on_action=True)
-	{}
+	>>> _typed_elem(bool, "x", frozenset())
+	Traceback (most recent call last):
+	    ...
+	argtree.ConfigError: 'x': bool inside a list/tuple can't be parsed from argv ...
 	"""
-	blocked = "type" in user or (suppress_on_action and "action" in user)
-	if not blocked and isinstance(elem, type) and elem is not str and not _is_literal(elem):
+	if "type" in user:
+		return {}
+	if elem is bool:
+		raise ConfigError(
+			f"{name!r}: bool inside a list/tuple can't be parsed from argv (bool('False') "
+			f"is True); pass arg(type=...) with a str->bool converter."
+		)
+	if isinstance(elem, type) and elem is not str and not _is_literal(elem):
 		return {"type": elem}
 	return {}
 
 
-def _infer_kwargs(shape: _Shape, spec: _Spec, user: frozenset[str]) -> dict[str, Any]:
+def _infer_kwargs(
+	shape: _Shape, spec: _Spec, user: frozenset[str], *, is_optional: bool = False
+) -> dict[str, Any]:
 	"""Infer the ``add_argument`` kwargs for ``shape``, never overriding ``user`` keys.
+
+	``is_optional`` is true for ``X | None`` fields: a bool then uses
+	:class:`~argparse.BooleanOptionalAction` (so ``--no-x`` exists and the value can
+	be ``False``), and a list does not get the ``default=[]`` that would shadow the
+	declared ``None``.
 
 	>>> spec = _Spec("x", bool, None, False, None)
 	>>> _infer_kwargs(_BoolFlag(), spec, frozenset())
 	{'action': 'store_true'}
 	>>> _infer_kwargs(_BoolFlag(), spec._replace(default=True, has_default=True), frozenset())
+	{'action': <class 'argparse.BooleanOptionalAction'>}
+	>>> _infer_kwargs(_BoolFlag(), spec, frozenset(), is_optional=True)
 	{'action': <class 'argparse.BooleanOptionalAction'>}
 	>>> _infer_kwargs(_LiteralChoices(("a", "b")), spec, frozenset())
 	{'choices': ['a', 'b']}
@@ -701,6 +830,8 @@ def _infer_kwargs(shape: _Shape, spec: _Spec, user: frozenset[str]) -> dict[str,
 	{'choices': [1, 2], 'type': <class 'int'>}
 	>>> _infer_kwargs(_ListField(int), spec, frozenset())
 	{'nargs': '*', 'type': <class 'int'>, 'default': []}
+	>>> _infer_kwargs(_ListField(int), spec, frozenset(), is_optional=True)
+	{'nargs': '*', 'type': <class 'int'>}
 	>>> _infer_kwargs(_Scalar(int), spec, frozenset())
 	{'type': <class 'int'>}
 	>>> _infer_kwargs(_Opaque(), spec, frozenset())
@@ -712,18 +843,12 @@ def _infer_kwargs(shape: _Shape, spec: _Spec, user: frozenset[str]) -> dict[str,
 			return out
 		case _BoolFlag():
 			if "action" not in user:
-				out["action"] = _BOOL_OPTIONAL if spec.default is True else "store_true"
+				out["action"] = (
+					_BOOL_OPTIONAL if (spec.default is True or is_optional) else "store_true"
+				)
 			return out
 		case _LiteralChoices(values):
-			if "choices" not in user:
-				out["choices"] = list(values)
-			elem_types: set[type[Any]] = {type(v) for v in values}
-			if (
-				len(elem_types) == 1
-				and (only := next(iter(elem_types))) is not str
-				and not ({"type", "action"} & user)
-			):
-				out["type"] = only
+			out.update(_literal_kwargs(values, spec.name, user))
 			return out
 		case _EnumChoice(en):
 			if not ({"type", "action"} & user):
@@ -734,21 +859,22 @@ def _infer_kwargs(shape: _Shape, spec: _Spec, user: frozenset[str]) -> dict[str,
 		case _ListField(elem):
 			if not ({"nargs", "action"} & user):
 				out["nargs"] = "*"
-			out.update(_typed_elem(elem, user, suppress_on_action=True))
-			if _is_literal(elem) and "choices" not in user:
-				out["choices"] = list(get_args(elem))
-			if not spec.has_default and "default" not in user:
+			if _is_literal(elem):
+				out.update(_literal_kwargs(get_args(elem), spec.name, user))
+			else:
+				out.update(_typed_elem(elem, spec.name, user))
+			if not spec.has_default and "default" not in user and not is_optional:
 				out["default"] = []
 			return out
 		case _TupleVariadic(elem):
 			if "nargs" not in user:
 				out["nargs"] = "*"
-			out.update(_typed_elem(elem, user, suppress_on_action=False))
+			out.update(_typed_elem(elem, spec.name, user))
 			return out
 		case _TupleFixed(elem, arity):
 			if "nargs" not in user:
 				out["nargs"] = arity
-			out.update(_typed_elem(elem, user, suppress_on_action=False))
+			out.update(_typed_elem(elem, spec.name, user))
 			return out
 		# Exhaustive over _Shape: mypy and pyright enforce a return from every arm,
 		# so this final case never falls through. The pragma silences coverage's
@@ -804,22 +930,45 @@ def _arg_kwargs(
 	meta = spec.meta
 	user_kwargs = dict(meta.kwargs) if meta else {}
 	user = frozenset(user_kwargs)
+	if "dest" in user:
+		raise ConfigError(
+			f"{spec.name!r}: dest= is reserved; argtree derives an internal dest and "
+			f"reconstructs by field name."
+		)
 	flags = list(meta.flags) if (meta and meta.flags) else []
 	positional = bool(meta and meta.positional) or (bool(flags) and not flags[0].startswith("-"))
+	exclusive = bool(meta and meta.exclusive)
 
 	is_optional, resolved = _resolve_union(spec.type, spec.name, user)
-	kw = {**_infer_kwargs(_classify(resolved, spec.name, spec.type), spec, user), **user_kwargs}
+	shape = _classify(resolved, spec.name, spec.type, user)
+	kw = {**_infer_kwargs(shape, spec, user, is_optional=is_optional), **user_kwargs}
+
+	action = kw.get("action")
+	takes_value = action not in _FLAGLIKE_ACTIONS
+	if positional and not takes_value:
+		raise ConfigError(
+			f"{spec.name!r}: action={action!r} consumes no value and can't be positional."
+		)
+	if action in _LIST_PRODUCING_ACTIONS and not isinstance(shape, (_ListField, _Opaque)):
+		raise ConfigError(
+			f"{spec.name!r}: action={action!r} accumulates into a list; declare the field "
+			f"as list[...]."
+		)
+	if isinstance(shape, _ListField) and kw.get("nargs") == "?":
+		raise ConfigError(
+			f"{spec.name!r}: a list field with nargs='?' yields a single value, not a list; "
+			f"use nargs='*'/'+', or declare a scalar (optionally X | None)."
+		)
 
 	bare_positional_name = next((f for f in flags if not f.startswith("-")), None)
 	name_or_flags = flags if flags else ["--" + spec.name.replace("_", "-")]
-	takes_value = kw.get("action") not in _FLAGLIKE_ACTIONS
 
 	if positional:
-		kw.setdefault("metavar", bare_positional_name or spec.name)
+		if "metavar" not in kw and "choices" not in kw:
+			kw["metavar"] = bare_positional_name or spec.name
 		name_or_flags = [_leaf_dest(path, spec.name)]
 	else:
-		if "dest" not in user:
-			kw["dest"] = _leaf_dest(path, spec.name)
+		kw["dest"] = _leaf_dest(path, spec.name)
 		if takes_value and "choices" not in kw and "metavar" not in kw:
 			kw["metavar"] = spec.name.upper()
 
@@ -827,8 +976,11 @@ def _arg_kwargs(
 		kw["default"] = spec.default
 	if is_optional and "default" not in kw:
 		kw["default"] = None
+	if action == "count" and "default" not in kw:
+		kw["default"] = 0
 	if (
 		not positional
+		and not exclusive
 		and "required" not in user
 		and "default" not in kw
 		and not is_optional
@@ -840,7 +992,7 @@ def _arg_kwargs(
 		name_or_flags,
 		kw,
 		meta.group if meta else None,
-		meta.exclusive if meta else False,
+		exclusive,
 		meta.group_required if meta else False,
 	)
 
@@ -858,6 +1010,7 @@ def _build(parser: argparse.ArgumentParser, cls: type, path: tuple[str, ...]) ->
 	5
 	"""
 	groups: dict[str, Any] = {}
+	group_cfg: dict[str, tuple[bool, bool]] = {}
 	sub: _Spec | None = None
 	for spec in _field_specs(cls):
 		if _is_subcommand_union(spec.type):
@@ -876,6 +1029,12 @@ def _build(parser: argparse.ArgumentParser, cls: type, path: tuple[str, ...]) ->
 					parser.add_mutually_exclusive_group(required=grequired)
 					if exclusive
 					else parser.add_argument_group(gname)
+				)
+				group_cfg[gname] = (exclusive, grequired)
+			elif group_cfg[gname] != (exclusive, grequired):
+				raise ConfigError(
+					f"{cls.__name__}: group {gname!r} has inconsistent exclusive/group_required "
+					f"flags across its members; declare them the same on every field."
 				)
 			target = groups[gname]
 		target.add_argument(*flags, **kw)
@@ -904,11 +1063,24 @@ def _build_subparsers(parser: argparse.ArgumentParser, sub: _Spec, path: tuple[s
 	"""
 	args = get_args(sub.type)
 	members = [m for m in args if m is not type(None)]
-	required = type(None) not in args and not sub.has_default
+	required = type(None) not in args
+	if required and sub.has_default:
+		raise ConfigError(
+			f"{sub.name!r}: a required subcommand union (no None member) can't take a default; "
+			f"add `| None` to make the slot optional."
+		)
 	subparsers = parser.add_subparsers(dest=sub.name, required=required)
 	sel = _sel_dest(path, sub.name)
+	seen: dict[str, type] = {}
 	for member in members:
 		cfg = _command_config(member)
+		for label in (cfg.name, *cfg.aliases):
+			if label in seen:
+				raise ConfigError(
+					f"subcommand name/alias {label!r} is used by both {seen[label].__name__} "
+					f"and {member.__name__} in {sub.type!r}."
+				)
+			seen[label] = member
 		pkw = dict(cfg.parser_kwargs)
 		if (doc := getattr(member, "__doc__", None)) and "description" not in pkw:
 			pkw["description"] = inspect.cleandoc(doc)
@@ -946,11 +1118,10 @@ def _leaf_value(spec: _Spec, ns: argparse.Namespace, path: tuple[str, ...]) -> A
 	>>> _leaf_value(_Spec("missing", int, None, True, 9), argparse.Namespace(), ())
 	9
 	"""
-	dest = (spec.meta.kwargs.get("dest") if spec.meta else None) or _leaf_dest(path, spec.name)
 	sentinel = object()
-	if (value := getattr(ns, dest, sentinel)) is sentinel:
-		return spec.default if spec.has_default else None
-	return _coerce(spec.type, value)
+	value = getattr(ns, _leaf_dest(path, spec.name), sentinel)
+	coerced = _coerce(spec.type, spec.default if value is sentinel else value)
+	return list(cast(Any, coerced)) if isinstance(coerced, list) else coerced
 
 
 def _subcommand_value(spec: _Spec, ns: argparse.Namespace, path: tuple[str, ...]) -> Any:
