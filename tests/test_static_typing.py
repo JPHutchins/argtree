@@ -72,6 +72,15 @@ def test_build_parser_returns_an_argument_parser() -> None:
 	assert_type(build_parser(Git), argparse.ArgumentParser)
 
 
+class LoudParser(argparse.ArgumentParser):
+	pass
+
+
+def test_build_parser_with_parser_class_returns_the_subclass() -> None:
+	assert_type(build_parser(Git, parser_class=LoudParser), LoudParser)
+	assert_type(build_parser(Git), argparse.ArgumentParser)
+
+
 def test_from_namespace_returns_the_exact_spec_type() -> None:
 	namespace = build_parser(Git).parse_args(["commit", "-m", "x"])
 	assert_type(from_namespace(Git, namespace), Git)
