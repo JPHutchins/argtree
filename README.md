@@ -253,6 +253,43 @@ must be defined at module level (resolved via `typing.get_type_hints`). The
 library type-checks clean under `mypy --strict` and `pyright`, and so does your
 spec.
 
+## Use inside a mypyc- or Cython-compiled package
+
+argtree resolves a spec's field types at runtime with
+`typing.get_type_hints()`. [mypyc](https://mypyc.readthedocs.io/) and
+[Cython](https://cython.org/) compile modules to native extensions that erase or
+mangle those runtime annotations, so `get_type_hints()` on a command class
+defined in a *compiled* module comes back empty or wrong — argtree then builds
+the wrong parser, or fails.
+
+The fix (verified end to end in
+[camas](https://github.com/JPHutchins/camas)) is to keep the module that
+*defines* your command spec interpreted, while compiling everything else:
+
+- exclude just that one spec module from `mypycify(...)`;
+- add `argtree` to `[build-system].requires` so mypy can still analyze the spec
+  module during the build (it is imported by the compiled code).
+
+A compiled dispatcher can then still call `parse(...)` /
+`from_namespace(Cli, ns)` as long as `Cli` itself lives in the un-compiled
+module, because `get_type_hints(Cli)` then sees the real annotations. This holds
+even for dynamically-added flags.
+
+```toml
+# pyproject.toml
+[build-system]
+requires = ["setuptools", "mypy", "argtree"]
+```
+
+```python
+# setup.py
+from mypyc.build import mypycify
+
+setup(ext_modules=mypycify(["mypackage/", "!mypackage/cli_spec.py"]))
+```
+
+**Takeaway:** keep specs in an interpreted module; compile everything else.
+
 ## Development
 
 Tasks are a [camas](https://github.com/JPHutchins/camas) tree in
