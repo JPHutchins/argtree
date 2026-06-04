@@ -52,6 +52,7 @@ The static type and the runtime value always agree, so ``match`` narrows cleanly
 """
 
 import argparse
+import builtins
 import dataclasses
 import enum
 import inspect
@@ -338,6 +339,38 @@ def _mk_spec(name: str, base: Any, ann_meta: _Arg | None, raw_default: Any) -> _
 	return _Spec(name, base, meta, has_default, default if has_default else None)
 
 
+def _builtin_shadow_error(cls: type[Any]) -> ConfigError | None:
+	"""Diagnose a field whose name shadows a builtin used as a type by another field.
+
+	Returns the :class:`ConfigError` to raise, or ``None`` when no builtin-shadow
+	cause can be identified (so the original error stands).
+
+	>>> from dataclasses import dataclass
+	>>> @dataclass
+	... class Shadow:
+	...     list: "bool" = arg("--list")
+	...     matrix: "list[str]" = arg(positional=True)
+	>>> print(_builtin_shadow_error(Shadow))
+	field 'list' shadows builtin `list`, which is used as a type by field 'matrix'; ...
+	>>> @dataclass
+	... class Clean:
+	...     count: "int" = arg("--count", default=0)
+	>>> _builtin_shadow_error(Clean) is None
+	True
+	"""
+	raw: dict[str, Any] = getattr(cls, "__annotations__", {})
+	shadows = frozenset(n for n in raw if hasattr(builtins, n))
+	for using, ann in raw.items():
+		culprit = next((n for n in shadows if re.search(rf"\b{re.escape(n)}\b", str(ann))), None)
+		if culprit is not None:
+			return ConfigError(
+				f"field {culprit!r} shadows builtin `{culprit}`, which is used as a type "
+				f"by field {using!r}; rename the field (e.g. {culprit}_ — the flag name is "
+				f"unaffected if it is set explicitly via arg(...))."
+			)
+	return None
+
+
 def _field_specs(cls: type[Any]) -> list[_Spec]:
 	"""Normalize a dataclass or NamedTuple into ordered :class:`_Spec` fields.
 
@@ -358,7 +391,12 @@ def _field_specs(cls: type[Any]) -> list[_Spec]:
 	    ...
 	argtree.ConfigError: ... must be a @dataclass or a NamedTuple
 	"""
-	hints = get_type_hints(cls, include_extras=True)
+	try:
+		hints = get_type_hints(cls, include_extras=True)
+	except Exception as exc:
+		if (err := _builtin_shadow_error(cls)) is not None:
+			raise err from exc
+		raise
 	if dataclasses.is_dataclass(cls):
 		return [
 			_mk_spec(f.name, *_unwrap_annotated(hints.get(f.name, f.type)), _dataclass_default(f))
