@@ -71,10 +71,12 @@ from typing import (
 	get_args,
 	get_origin,
 	get_type_hints,
+	overload,
 )
 
 _T = TypeVar("_T")
 _C = TypeVar("_C", bound=type)
+_P = TypeVar("_P", bound=argparse.ArgumentParser)
 
 _MISSING: Any = object()
 """Sentinel: the field declares no default at all."""
@@ -1230,7 +1232,16 @@ def _construct(cls: type, ns: argparse.Namespace, path: tuple[str, ...]) -> Any:
 	return cls(**values)
 
 
-def build_parser(spec: type[_T], **parser_kwargs: Any) -> argparse.ArgumentParser:
+@overload
+def build_parser(spec: type[_T], *, parser_class: type[_P], **parser_kwargs: Any) -> _P: ...
+@overload
+def build_parser(spec: type[_T], **parser_kwargs: Any) -> argparse.ArgumentParser: ...
+def build_parser(
+	spec: type[_T],
+	*,
+	parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser,
+	**parser_kwargs: Any,
+) -> argparse.ArgumentParser:
 	"""Build (but do not run) the :class:`~argparse.ArgumentParser` for ``spec``.
 
 	Use this for raw argparse control (``parse_known_args``,
@@ -1247,12 +1258,42 @@ def build_parser(spec: type[_T], **parser_kwargs: Any) -> argparse.ArgumentParse
 	>>> known, extra = parser.parse_known_args(["-n", "2", "--other"])
 	>>> from_namespace(C, known), extra
 	(C(n=2), ['--other'])
+
+	Pass ``parser_class`` to build into an :class:`~argparse.ArgumentParser`
+	subclass; the result is typed as that subclass. Its ``__init__`` must accept
+	argparse's standard keywords, since ``spec``'s docstring is forwarded as
+	``description`` (as it is for a plain parser). To populate a parser you have
+	already constructed yourself, use :func:`add_arguments` instead.
+
+	>>> class Loud(argparse.ArgumentParser):
+	...     pass
+	>>> isinstance(build_parser(C, parser_class=Loud), Loud)
+	True
 	"""
 	if (doc := getattr(spec, "__doc__", None)) and "description" not in parser_kwargs:
 		parser_kwargs["description"] = inspect.cleandoc(doc)
-	parser = argparse.ArgumentParser(**parser_kwargs)
+	parser = parser_class(**parser_kwargs)
 	_build(parser, spec, ())
 	return parser
+
+
+def add_arguments(parser: argparse.ArgumentParser, spec: type[Any]) -> None:
+	"""Add ``spec``'s arguments to an already-constructed ``parser``.
+
+	Unlike :func:`build_parser`, this sets no description from the spec's
+	docstring and leaves the parser otherwise untouched, so a custom or parent
+	parser keeps everything it already carries.
+
+	>>> from dataclasses import dataclass
+	>>> @dataclass
+	... class C:
+	...     n: int = arg("-n", default=0)
+	>>> parser = argparse.ArgumentParser()
+	>>> add_arguments(parser, C)
+	>>> from_namespace(C, parser.parse_args(["-n", "3"]))
+	C(n=3)
+	"""
+	_build(parser, spec, ())
 
 
 def from_namespace(spec: type[_T], namespace: argparse.Namespace) -> _T:
@@ -1268,7 +1309,13 @@ def from_namespace(spec: type[_T], namespace: argparse.Namespace) -> _T:
 	return cast(_T, _construct(spec, namespace, ()))
 
 
-def parse(spec: type[_T], argv: Sequence[str] | None = None, **parser_kwargs: Any) -> _T:
+def parse(
+	spec: type[_T],
+	argv: Sequence[str] | None = None,
+	*,
+	parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser,
+	**parser_kwargs: Any,
+) -> _T:
 	"""Build the parser, parse ``argv`` (defaults to ``sys.argv``), return a typed ``spec``.
 
 	>>> from dataclasses import dataclass
@@ -1278,4 +1325,6 @@ def parse(spec: type[_T], argv: Sequence[str] | None = None, **parser_kwargs: An
 	>>> parse(C, ["-n", "7"])
 	C(n=7)
 	"""
-	return from_namespace(spec, build_parser(spec, **parser_kwargs).parse_args(argv))
+	return from_namespace(
+		spec, build_parser(spec, parser_class=parser_class, **parser_kwargs).parse_args(argv)
+	)
