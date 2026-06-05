@@ -27,3 +27,25 @@ def test_non_shadow_type_error_propagates_unchanged() -> None:
 
 	with pytest.raises(NameError):
 		build_parser(C)
+
+
+def test_builtin_name_only_inside_a_string_literal_is_not_misattributed() -> None:
+	@dataclass
+	class C:
+		pass
+
+	C.__annotations__ = {"x": "DoesNotExist", "all": "bool", "y": "Literal['all']"}
+
+	with pytest.raises(NameError):
+		build_parser(C)
+
+
+def test_non_string_annotation_does_not_crash_diagnosis() -> None:
+	@dataclass
+	class C:
+		pass
+
+	C.__annotations__ = {"list": int, "x": "DoesNotExist"}
+
+	with pytest.raises(NameError):
+		build_parser(C)
