@@ -1198,7 +1198,10 @@ def build_parser(
 	(C(n=2), ['--other'])
 
 	Pass ``parser_class`` to build into an :class:`~argparse.ArgumentParser`
-	subclass; the result is typed as that subclass.
+	subclass; the result is typed as that subclass. Its ``__init__`` must accept
+	argparse's standard keywords, since ``spec``'s docstring is forwarded as
+	``description`` (as it is for a plain parser). To populate a parser you have
+	already constructed yourself, use :func:`add_arguments` instead.
 
 	>>> class Loud(argparse.ArgumentParser):
 	...     pass

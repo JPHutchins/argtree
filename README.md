@@ -244,10 +244,11 @@ whatever raw argparse thing you need (`parse_known_args`,
 namespace.
 
 Pass `parser_class=` to `build_parser`/`parse` to build into an
-`ArgumentParser` subclass (the result is typed as that subclass).
-`add_arguments(parser, spec)` adds a spec's arguments to a parser you already
-own — a custom or parent parser — without touching its description, so the
-`parents=[]` workaround is no longer needed.
+`ArgumentParser` subclass (the result is typed as that subclass; its `__init__`
+must accept argparse's standard keywords, since the spec's docstring is
+forwarded as `description`). `add_arguments(parser, spec)` adds a spec's
+arguments to a parser you already own — a custom or parent parser — without
+touching its description, so the `parents=[]` workaround is no longer needed.
 
 ## How it works
 
